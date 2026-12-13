@@ -1,0 +1,21 @@
+# Local tracker, scratch, and OS files
+.fp/
+_scratch/
+tmp/
+.DS_Store
+
+# Rust / Cargo build output
+target/
+Cargo.lock
+
+# Python / Node / WASM build output
+__pycache__/
+*.pyc
+.venv/
+dist/
+pkg/
+node_modules/
+
+# Fiberplane local issue tracking
+.fp/*
+!.fp/remote.toml
