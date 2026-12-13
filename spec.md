@@ -5,8 +5,19 @@
 
 ## 1. Origin and thesis
 
-`ipfacts` is the cross-language successor / shared backend born from the R package
+`ipfacts` is the cross-language successor, **portable conformance specification**,
+and shared backend born from the R package
 [`raddr`](https://gitlab.com/bart-turczynski/raddr).
+
+**Two co-equal products:**
+1. **A language-neutral, executable conformance suite (`spec/`)** — pure-data
+   golden test vectors, JSON Schemas, pinned IANA snapshots, and a zero-dependency
+   verifier (`spec/verify.py`). Think *Wycheproof* / *JSONTestSuite* / *WPT* for
+   IP literals and IANA classification: any human or coding agent in any language
+   can write a ~20-line stdin/stdout adapter and iterate until 100% compliant
+   without rediscovering years of RFC errata, libc quirks, and IANA carve-outs.
+2. **A `no_std` Rust reference implementation + thin bindings** (`crates.io`,
+   PyPI, npm/WASM, C99 ABI) certified against `spec/`.
 
 **Core thesis ("shower, not protector"):**
 Standards and implementations disagree about what an IP address literal means:
@@ -89,33 +100,79 @@ drop-in vendoring (including CRAN R packages without a Rust toolchain), but lose
 on PyO3/`wasm-bindgen`/crates.io distribution ergonomics and faces memory-safety
 skepticism from AppSec buyers for a new parser of untrusted network input.
 
-## 6. Relationship to `raddr` and conformance oracle
+## 6. Spec-first architecture: portable conformance suite (`spec/`)
 
-`raddr` serves as the reference specification and test oracle:
+Rather than burying fixtures inside one language's test suite, `spec/` is a
+standalone, versioned, language-neutral artifact at the repository root:
 
-- **Shared language-independent test oracle:** `raddr`'s 2,063-literal parser
-  corpus (`sha256:ead4b1299bb9...`), 20 named parser classes, and 55-address live
-  IANA classification suite (`sha256:de2c8ab21cec...`) in
-  `raddr/tests/testthat/fixtures/library-comparison/` (verified by
-  `raddr/dev/library-comparison/replicate.sh`).
-- **Pending `raddr` Epic P (`RADD-zbzlycem`) items to include from day one in `ipfacts`:**
+```text
+ipfacts/
+├── spec/                        # Standalone, language-neutral conformance suite
+│   ├── manifest.json            # Spec version + SHA-256 of every vector file & IANA snapshot
+│   ├── schema/                  # JSON Schemas for inputs, outputs, and reason codes
+│   ├── iana/                    # Pinned upstream IANA CSVs + provenance metadata
+│   ├── vectors/                 # Pure data (JSONL; hex/escaped bytes for control chars)
+│   │   ├── parse-classes.jsonl      # ~25 minimal, documented dialect-divergence classes
+│   │   ├── parse-corpus.jsonl       # Full 2,063+ adversarial / boundary / WPT corpus
+│   │   ├── classify-iana.jsonl      # Every IANA block, LPM carve-out, N/A, multicast scope
+│   │   ├── embeddings.jsonl         # NAT64 (well-known + NSP + u-byte), Teredo, 6to4
+│   │   ├── format-rfc5952.jsonl     # Canonical formatting + binary/hex/int round-trips
+│   │   └── reverse-pointer.jsonl    # in-addr.arpa / ip6.arpa + zone handling
+│   └── verify.py                # Zero-dependency verifier: feeds vectors to ANY adapter
+├── crates/
+│   ├── ipfacts-core/            # #![no_std], #![forbid(unsafe_code)] reference implementation
+│   ├── ipfacts-cli/             # CLI + spec adapter
+│   └── ipfacts-ffi/             # C99 ABI (cbindgen -> ipfacts.h)
+├── bindings/
+│   ├── python/                  # PyO3 / maturin
+│   └── wasm/                    # wasm-bindgen (npm / Cloudflare Workers)
+└── comparisons/                 # Peer adapters (Python, Go, Rust std, R ipaddress, libc)
+```
+
+### Design rules for an agent-executable conformance suite
+
+1. **Composable conformance profiles** (honoring *"perfect work for a specific
+   dialect"*): callers can certify a single dialect or layer without implementing
+   everything (e.g., `verify.py --profile parse:strict,classify ./my-adapter` or
+   `--profile all ./ipfacts-cli`).
+2. **Two-tier, self-explaining vectors:** every vector carries a stable `id`,
+   raw/hex-escaped input, expected outputs per dialect/layer, expected
+   `reason_codes`, and an `rfc_ref` / `note` explaining *why*. Minimal class
+   vectors teach each rule one at a time; the 2,000+ adversarial/WPT vectors
+   prevent overfitting or shortcuts.
+3. **Strict, anti-vacuity wire protocol:** adapters speak a minimal stdin/stdout
+   JSONL (or NUL-delimited) protocol (~20 lines in any language). `verify.py`
+   fails loudly if any vector ID is missing, reordered, or silently skipped, and
+   surfaces minimal class failures ahead of bulk corpus failures.
+
+## 7. Relationship to `raddr` and bootstrap sequence
+
+`raddr` is the reference specification and second certified implementation:
+
+- **Bootstrap order:** finish `raddr` Epic P (`RADD-zbzlycem`) first so the
+  remaining semantic decisions are settled:
   1. Explicit multicast global reachability (`ff0e::1` and multicast blocks).
   2. RFC 4291 §2.7 IPv6 multicast scope and flags reporting.
   3. First-class `glibc` and `musl` libc reality dialects alongside Apple libc.
   4. Explicit reason code for Apple `inet_pton` KAME zone-in-bits folding.
-- **Registry data:** generated from the same pinned IANA CSV snapshots (with
-  content-addressed `sha256:` provenance hash).
+- **Export v1.0 vectors from `raddr`:** seed `ipfacts/spec/vectors/` from
+  `raddr`'s 2,063-literal parser corpus (`sha256:ead4b1299bb9...`), named parser
+  classes, 55+ address IANA classification suite (`sha256:de2c8ab21cec...`),
+  embedding/formatting/reverse-pointer corpora, and pinned IANA CSV snapshots.
+- **Certify both:** `spec/verify.py` certifies both `raddr` (R) and
+  `ipfacts-core` (Rust) against the exact same frozen `spec/` manifest.
 
-## 7. Open questions for next discussion
+## 8. Open questions for next discussion
 
-1. **Workspace layout:** single monorepo (`crates/ipfacts-core`, `crates/ipfacts-ffi`,
-   `bindings/python`, `bindings/wasm`, `bindings/c`) vs. core repo + separate
-   binding repos?
+1. **Vector wire format:** JSONL with hex-encoded raw bytes for non-UTF-8 /
+   control-character inputs (portable, human-readable, schema-validatable) vs.
+   NUL-delimited binary wire format?
 2. **Exact dialect set for v0.1:** `strict`, `whatwg`, `pton_apple`, `pton_glibc`,
    `pton_musl`, `aton_apple`, `aton_glibc`, `aton_musl`, `getaddrinfo_*`, `curl_*`
-   — how should OS-specific reality dialects be named and grouped in the API?
-3. **IANA registry updates:** codegen at build time from vendored CSVs (compile-time
-   static tables in `no_std`) vs. optional runtime-loadable snapshot?
+   — how should OS-specific reality dialects be named and grouped in the API and
+   conformance profiles?
+3. **IANA registry updates:** codegen at build time from `spec/iana/` CSVs
+   (compile-time static tables in `no_std`) vs. optional runtime-loadable snapshot?
 4. **C ABI boundary:** flat fixed-size C structs with zero allocation (caller-owned
    output struct) and stable enum/bitmask codes?
 5. **`raddr` relationship:** keep `raddr` pure R indefinitely (zero compiler needed
